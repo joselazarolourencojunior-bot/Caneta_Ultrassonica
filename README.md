@@ -9,9 +9,9 @@ Firmware em C bare-metal (SDCC, arquivo unico `src/main.c`) para driver de canet
 | 2 | `PD5` | `SerialTX` | `UART1_TX` (115200 8N1) |
 | 3 | `PD6` | `SerialRX` | `UART1_RX` (115200 8N1) |
 | 4 | `NRST` | `STM_EN` | Reset / SWIM |
+| 10 | `PA3` | `pwm_Bomba` | `TIM2_CH3` (PWM hardware 1 kHz) |
 | 11 | `PB5` | `sel12v` | Jumper 12V (ativo LOW, pull-up ext. 10k) |
 | 12 | `PB4` | `sel24v` | Jumper 24V (ativo LOW, pull-up ext. 10k) |
-| 13 | `PC3` | `pwm_Bomba` | PWM 400 Hz da bomba (via `TIM4`) |
 | 16 | `PC6` | `Output_B1` | `TIM1_CH1` (`AFR0=1`) -> `IR2110 LIN` |
 | 17 | `PC7` | `Output_A1` | `TIM1_CH2` (`AFR0=1`) -> `IR2110 HIN` |
 | 18 | `PD1` | `SWIO` | SWIM |

@@ -13,8 +13,8 @@
   *              100 Hz em < 1 s a 25% de potencia) para aferir a ressonancia
   *              real da pastilha a cada energizacao, mantendo ajuste fino
   *              continuo (AUTO=1) durante o uso.
-  *            - PWM da bomba d'agua (PC3, 400 Hz via TIM4) com limitacao
-  *              automatica de tensao pelo jumper J1 (sel12v = teto 50%,
+  *            - PWM da bomba d'agua em HARDWARE (PA3 / TIM2_CH3, 1 kHz) com
+  *              limitacao automatica de tensao pelo jumper J1 (sel12v = teto 50%,
   *              sel24v = teto 100%, sem jumper = bomba bloqueada por seguranca).
   *            - Protecao contra sobrecorrente/curto ativa por padrao em
   *              Prot_curto1 no pino 20 (PD3 / AIN4), desarmando o circuito.
@@ -29,9 +29,9 @@
   *   PD5  (2)  SerialTX       UART1_TX (115200 8N1)
   *   PD6  (3)  SerialRX       UART1_RX (115200 8N1)
   *   NRST (4)  STM_EN         Reset externo (SW1 / JP1)
+  *   PA3  (10) pwm_Bomba      TIM2_CH3 (PWM hardware 1 kHz)
   *   PB5  (11) sel12v         Entrada open-drain (pull-up ext 10k, ativo LOW)
   *   PB4  (12) sel24v         Entrada open-drain (pull-up ext 10k, ativo LOW)
-  *   PC3  (13) pwm_Bomba      Saida push-pull (PWM 400 Hz via TIM4)
   *   PC6  (16) Output_B1      TIM1_CH1 (AFR0=1) -> IR2110 LIN (low-side)
   *   PC7  (17) Output_A1      TIM1_CH2 (AFR0=1) -> IR2110 HIN (high-side)
   *   PD1  (18) SWIO           SWIM (programacao/debug)
@@ -118,7 +118,18 @@ typedef struct
 #define TIM1_OISR           _SFR8(0x526F)
 #define TIM1_BKR_MOE        ((uint8_t)0x80)
 
-/* TIM4 (8-bit Basic Timer - 50 us tick: PWM Bomba 400 Hz + millis) */
+/* TIM2 (16-bit General Purpose Timer - PWM hardware 1 kHz em PA3 / TIM2_CH3) */
+#define TIM2_CR1            _SFR8(0x5300)
+#define TIM2_EGR            _SFR8(0x5306)
+#define TIM2_CCMR3          _SFR8(0x5309)
+#define TIM2_CCER2          _SFR8(0x530B)
+#define TIM2_PSCR           _SFR8(0x530E)
+#define TIM2_ARRH           _SFR8(0x530F)
+#define TIM2_ARRL           _SFR8(0x5310)
+#define TIM2_CCR3H          _SFR8(0x5315)
+#define TIM2_CCR3L          _SFR8(0x5316)
+
+/* TIM4 (8-bit Basic Timer - Base de tempo 1 ms) */
 #define TIM4_CR1            _SFR8(0x5340)
 #define TIM4_IER            _SFR8(0x5343)
 #define TIM4_SR             _SFR8(0x5344)
@@ -152,9 +163,9 @@ typedef struct
 #define DEADTIME_MAX_TICKS  48U     /* 3.0 us @ 16 MHz */
 #define DEADTIME_DEF_TICKS  16U     /* 1.0 us @ 16 MHz */
 
-#define PUMP_PWM_STEPS      50U     /* 20 kHz / 50 = 400 Hz */
-#define PUMP_MAX_12V_STEPS  25U     /* 50% duty max (12V em barramento 24V) */
-#define PUMP_MAX_24V_STEPS  50U     /* 100% duty max (24V) */
+#define PUMP_PWM_ARR        999U    /* 1 MHz / 1000 = 1 kHz PWM hardware em PA3 */
+#define PUMP_MAX_12V_CCR    500U    /* 50% duty max (12V em barramento 24V) */
+#define PUMP_MAX_24V_CCR    1000U   /* 100% duty max (24V) */
 
 #define OCP_DEFAULT_THRESH  600U    /* ~2.93V no ADC (10-bit, Vref=5.0V) */
 #define OCP_TRIP_COUNT      3U      /* 3 leituras consecutivas (~3 ms) */
@@ -202,9 +213,6 @@ typedef struct
 static Config_t g_cfg;
 
 static volatile uint32_t g_millis = 0;
-static volatile uint8_t  g_pwm_step = 0;
-static volatile uint8_t  g_ms_div = 0;
-static volatile uint8_t  g_pump_duty_steps = 0;
 
 static volatile uint16_t g_fb_pulses = 0;
 static uint16_t g_fb_freq_hz = 0;
@@ -275,26 +283,11 @@ void uart1_rx_isr(void) __interrupt(18)
   }
 }
 
-/* TIM4 @ 20 kHz (50 us): gera PWM 400 Hz em PC3 (pwm_Bomba) + base de 1 ms */
+/* TIM4 @ 1 kHz (1 ms): base de tempo do sistema */
 void tim4_isr(void) __interrupt(23)
 {
   TIM4_SR = 0;
-
-  if (g_pwm_step < g_pump_duty_steps)
-    GPIOC->ODR |= (uint8_t)(1U << 3);
-  else
-    GPIOC->ODR &= (uint8_t)~(1U << 3);
-
-  g_pwm_step++;
-  if (g_pwm_step >= PUMP_PWM_STEPS)
-    g_pwm_step = 0;
-
-  g_ms_div++;
-  if (g_ms_div >= 20U)
-  {
-    g_ms_div = 0;
-    g_millis++;
-  }
+  g_millis++;
 }
 
 /* =========================== Utilitarios Basicos ========================== */
@@ -574,19 +567,44 @@ static void tim1_init(void)
   TIM1_CR1 = 0xA1;   /* ARPE=1 | CMS=01 (center-aligned) | CEN=1 */
 }
 
-/* ======================= TIM4: Bomba + Base 1 ms ========================== */
+/* ===================== TIM2: PWM Hardware Bomba (PA3) ===================== */
+static void tim2_set_pump_ccr(uint16_t ccr)
+{
+  if (ccr > PUMP_MAX_24V_CCR) ccr = PUMP_MAX_24V_CCR;
+  disableInterrupts();
+  TIM2_CCR3H = (uint8_t)(ccr >> 8);
+  TIM2_CCR3L = (uint8_t)(ccr & 0xFFU);
+  enableInterrupts();
+}
+
+static void tim2_init(void)
+{
+  /* PA3 (pwm_Bomba / TIM2_CH3): saida push-pull rapida, nivel inicial LOW */
+  GPIOA->ODR &= (uint8_t)~(1U << 3);
+  GPIOA->DDR |= (uint8_t)(1U << 3);
+  GPIOA->CR1 |= (uint8_t)(1U << 3);
+  GPIOA->CR2 |= (uint8_t)(1U << 3);
+
+  /* 16 MHz / 16 = 1 MHz; ARR = 999 => 1 kHz PWM em hardware */
+  TIM2_CR1   = 0x00;
+  TIM2_PSCR  = 0x04;
+  TIM2_ARRH  = (uint8_t)(PUMP_PWM_ARR >> 8);
+  TIM2_ARRL  = (uint8_t)(PUMP_PWM_ARR & 0xFFU);
+  TIM2_CCR3H = 0x00;
+  TIM2_CCR3L = 0x00;
+  TIM2_CCMR3 = 0x68; /* OC3M=110 (PWM1), OC3PE=1 */
+  TIM2_CCER2 = 0x01; /* CC3E=1, polaridade ativa HIGH */
+  TIM2_EGR   = 0x01; /* Carrega prescaler e shadow registers */
+  TIM2_CR1   = 0x81; /* ARPE=1 | CEN=1 */
+}
+
+/* =========================== TIM4: Base 1 ms ============================== */
 static void tim4_init(void)
 {
-  /* PC3 (pwm_Bomba): saida push-pull, nivel inicial LOW */
-  GPIOC->ODR &= (uint8_t)~(1U << 3);
-  GPIOC->DDR |= (uint8_t)(1U << 3);
-  GPIOC->CR1 |= (uint8_t)(1U << 3);
-  GPIOC->CR2 |= (uint8_t)(1U << 3);
-
-  /* 16 MHz / 8 = 2 MHz; ARR = 99 => periodo 50 us (20 kHz) */
+  /* 16 MHz / 128 = 125 kHz; ARR = 124 => periodo exato de 1 ms */
   TIM4_CR1  = 0x00;
-  TIM4_PSCR = 0x03;
-  TIM4_ARR  = 99U;
+  TIM4_PSCR = 0x07;
+  TIM4_ARR  = 124U;
   TIM4_CNTR = 0x00;
   TIM4_EGR  = 0x01; /* Aplica prescaler imediatamente */
   TIM4_SR   = 0x00;
@@ -650,36 +668,36 @@ static uint8_t read_pump_jumper(void)
 
 static void update_pump_pwm(void)
 {
-  uint8_t max_steps;
-  uint8_t steps;
+  uint16_t max_ccr;
+  uint16_t ccr;
   uint8_t pump_active;
 
   if (g_fault & FAULT_OCP)
   {
-    g_pump_duty_steps = 0;
+    tim2_set_pump_ccr(0U);
     return;
   }
 
   pump_active = (g_cfg.pump_with_us) ? (g_us_enabled && !g_scanning) : 1U;
   if (!pump_active || g_cfg.pump_pct == 0U)
   {
-    g_pump_duty_steps = 0;
+    tim2_set_pump_ccr(0U);
     return;
   }
 
   if (g_pump_mode == PUMP_MODE_12V)
-    max_steps = PUMP_MAX_12V_STEPS;
+    max_ccr = PUMP_MAX_12V_CCR;
   else if (g_pump_mode == PUMP_MODE_24V)
-    max_steps = PUMP_MAX_24V_STEPS;
+    max_ccr = PUMP_MAX_24V_CCR;
   else
   {
-    g_pump_duty_steps = 0;
+    tim2_set_pump_ccr(0U);
     return;
   }
 
-  steps = (uint8_t)(((uint16_t)g_cfg.pump_pct * (uint16_t)max_steps) / 100U);
-  if (steps > max_steps) steps = max_steps;
-  g_pump_duty_steps = steps;
+  ccr = (uint16_t)(((uint32_t)g_cfg.pump_pct * (uint32_t)max_ccr) / 100UL);
+  if (ccr > max_ccr) ccr = max_ccr;
+  tim2_set_pump_ccr(ccr);
 }
 
 /* ======================== Controle Ultrassom / Falhas ===================== */
@@ -969,9 +987,11 @@ void main(void)
   /* 1. Clock interno HSI 16 MHz sem divisor */
   CLK_CKDIVR = 0x00;
 
-  /* 2. Forca todas as saidas de potencia em LOW imediatamente (PC3, PC6, PC7) */
-  GPIOC->ODR &= (uint8_t)~((1U << 3) | (1U << 6) | (1U << 7));
-  GPIOC->DDR |= (uint8_t)((1U << 3) | (1U << 6) | (1U << 7));
+  /* 2. Forca todas as saidas de potencia em LOW imediatamente (PA3, PC6, PC7) */
+  GPIOA->ODR &= (uint8_t)~(1U << 3);
+  GPIOA->DDR |= (uint8_t)(1U << 3);
+  GPIOC->ODR &= (uint8_t)~((1U << 6) | (1U << 7));
+  GPIOC->DDR |= (uint8_t)((1U << 6) | (1U << 7));
 
   /* 3. Garante AFR0=1 para PC6=TIM1_CH1 e PC7=TIM1_CH2 */
   ensure_afr0_enabled();
@@ -984,6 +1004,7 @@ void main(void)
   adc_init();
   uart_init();
   tim1_init();
+  tim2_init();
   tim4_init();
   g_pump_mode = read_pump_jumper();
   update_pump_pwm();
