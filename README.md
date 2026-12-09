@@ -16,7 +16,7 @@ Firmware em C bare-metal (SDCC, arquivo unico `src/main.c`) para driver de canet
 | 17 | `PC7` | `Output_A1` | `TIM1_CH2` (`AFR0=1`) -> `IR2110 HIN` |
 | 18 | `PD1` | `SWIO` | SWIM |
 | 19 | `PD2` | `FeedBackFreq1` | Entrada `EXTI` (borda de subida) <- `6N137` |
-| 20 | `PD3` | `Prot_curto1`* | `ADC1 AIN4` (*ligar `Prot_curto1` neste pino) |
+| 20 | `PD3` | `Prot_curto1` | `ADC1 AIN4` (protecao de sobrecorrente ativa por padrao) |
 
 ## Compilacao
 

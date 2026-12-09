@@ -15,8 +15,8 @@
   *            - PWM da bomba d'agua (PC3, 400 Hz via TIM4) com limitacao
   *              automatica de tensao pelo jumper J1 (sel12v = teto 50%,
   *              sel24v = teto 100%, sem jumper = bomba bloqueada por seguranca).
-  *            - Protecao contra sobrecorrente/curto pronta para Prot_curto1
-  *              no pino 20 (PD3 / AIN4), habilitavel via UART (PROT 1).
+  *            - Protecao contra sobrecorrente/curto ativa por padrao em
+  *              Prot_curto1 no pino 20 (PD3 / AIN4), desarmando o circuito.
   *            - Interface UART1 (115200 8N1 em PD5/PD6) para comando e
   *              telemetria em tempo real, com salvamento em EEPROM interna.
   *            - Watchdog independente (IWDG ~512 ms).
@@ -35,7 +35,7 @@
   *   PC7  (17) Output_A1      TIM1_CH2 (AFR0=1) -> IR2110 HIN (high-side)
   *   PD1  (18) SWIO           SWIM (programacao/debug)
   *   PD2  (19) FeedBackFreq1  Entrada EXTI borda subida <- 6N137 pino 6
-  *   PD3  (20) Prot_curto1    (Sugestao de ligacao) ADC1 AIN4 <- U8.1 / C2
+  *   PD3  (20) Prot_curto1    ADC1 AIN4 <- U8.1 / C2 (ativo por padrao)
   ******************************************************************************
   */
 
@@ -175,7 +175,7 @@ typedef struct
 
 /* Persistencia em EEPROM */
 #define CFG_MAGIC           ((uint8_t)0xCA)
-#define CFG_VERSION         ((uint8_t)0x01)
+#define CFG_VERSION         ((uint8_t)0x02)
 
 typedef struct
 {
@@ -369,7 +369,7 @@ static void cfg_set_defaults(void)
   g_cfg.pump_pct       = 50U;
   g_cfg.deadtime_ticks = DEADTIME_DEF_TICKS;
   g_cfg.auto_track     = 0U;
-  g_cfg.prot_en        = 0U; /* Habilitar (PROT 1) apos ligar Prot_curto1 ao PD3 */
+  g_cfg.prot_en        = 1U; /* Protecao Prot_curto1 em PD3/AIN4 ativa por padrao */
   g_cfg.pump_with_us   = 1U; /* Bomba acompanha ON/OFF do ultrassom por padrao */
   g_cfg.ocp_thresh     = OCP_DEFAULT_THRESH;
   g_cfg.checksum       = cfg_calc_checksum(&g_cfg);
