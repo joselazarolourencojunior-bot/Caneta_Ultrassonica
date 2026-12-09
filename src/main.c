@@ -9,11 +9,10 @@
   *              dead-time garantido em hardware, sem risco de shoot-through.
   *            - Remapeamento automatico do Option Byte OPT2 (AFR0=1).
   *            - Soft-start progressivo de potencia (rampa suave de duty).
-  *            - Controle de frequencia (20 kHz a 45 kHz), varredura de
-  *              ressonancia (SCAN) e rastreamento automatico ativo por padrao
-  *              (AUTO=1): sincroniza com FeedBackFreq1 (PD2 / EXTI) e ajusta a
-  *              frequencia por busca de pico (Perturb & Observe) para extrair
-  *              a maxima corrente da pastilha (PD3 / AIN4) dentro do limite OCP.
+  *            - Calibracao automatica no boot (varredura grossa 500 Hz + fina
+  *              100 Hz em < 1 s a 25% de potencia) para aferir a ressonancia
+  *              real da pastilha a cada energizacao, mantendo ajuste fino
+  *              continuo (AUTO=1) durante o uso.
   *            - PWM da bomba d'agua (PC3, 400 Hz via TIM4) com limitacao
   *              automatica de tensao pelo jumper J1 (sel12v = teto 50%,
   *              sel24v = teto 100%, sem jumper = bomba bloqueada por seguranca).
@@ -161,8 +160,10 @@ typedef struct
 #define OCP_TRIP_COUNT      3U      /* 3 leituras consecutivas (~3 ms) */
 
 #define SCAN_POWER_PCT      25U     /* Potencia reduzida durante varredura */
-#define SCAN_STEP_HZ        500U
-#define SCAN_DWELL_MS       20U
+#define SCAN_COARSE_STEP_HZ 500U
+#define SCAN_FINE_STEP_HZ   100U
+#define SCAN_FINE_SPAN_HZ   500U
+#define SCAN_DWELL_MS       15U
 #define TRACK_STEP_HZ       100U    /* Passo do rastreamento automatico */
 #define TRACK_PERIOD_10MS   3U      /* Ajuste P&O a cada 30 ms */
 #define TRACK_ADC_HYST      2U      /* Histerese minima de ADC para evitar ruido */
@@ -226,11 +227,14 @@ static uint16_t g_adc_ocp = 0;
 static uint8_t  g_ocp_cnt = 0;
 static uint8_t  g_no_fb_cnt = 0;
 
-/* Estado da varredura (SCAN) e rastreamento automatico (PD2 + pico PD3) */
+/* Estado da varredura (SCAN: 0=parado, 1=grossa, 2=fina) e rastreamento */
 static uint8_t  g_scanning = 0;
 static uint16_t g_scan_freq = FREQ_MIN_HZ;
+static uint16_t g_scan_end_freq = FREQ_MAX_HZ;
+static uint16_t g_scan_step_hz = SCAN_COARSE_STEP_HZ;
 static uint16_t g_scan_best_freq = FREQ_DEFAULT_HZ;
 static uint16_t g_scan_best_score = 0;
+static uint16_t g_scan_best_adc = 0;
 static uint32_t g_scan_next_ms = 0;
 
 static uint32_t g_adc_acc = 0;
@@ -731,10 +735,13 @@ static void start_resonance_scan(void)
   }
   g_us_enabled = 0;
   g_power_cur = 0;
-  g_scanning = 1;
+  g_scanning = 1U; /* Fase 1: varredura grossa (500 Hz) */
   g_scan_freq = FREQ_MIN_HZ;
+  g_scan_end_freq = FREQ_MAX_HZ;
+  g_scan_step_hz = SCAN_COARSE_STEP_HZ;
   g_scan_best_freq = g_cfg.freq_hz;
   g_scan_best_score = 0U;
+  g_scan_best_adc = 0U;
   g_scan_next_ms = millis() + SCAN_DWELL_MS;
 
   tim1_apply(g_scan_freq, SCAN_POWER_PCT);
@@ -984,8 +991,11 @@ void main(void)
   enableInterrupts();
   iwdg_init();
 
-  uart_puts("\r\nCaneta Ultrassonica STM8S003 v1.0\r\n");
+  uart_puts("\r\nCaneta Ultrassonica STM8S003 v1.1\r\n");
   print_status();
+
+  /* 6. Afericao automatica de ressonancia a cada energizacao (boot scan) */
+  start_resonance_scan();
 
   while (1)
   {
@@ -1072,7 +1082,7 @@ void main(void)
         update_pump_pwm();
       }
 
-      /* Varredura de ressonancia (SCAN): prioriza sincronismo PD2 + maior corrente PD3 */
+      /* Varredura de ressonancia em 2 estagios (grossa 500 Hz + fina 100 Hz) */
       if (g_scanning && (int32_t)(now - g_scan_next_ms) >= 0L)
       {
         uint16_t score = 0U;
@@ -1093,30 +1103,54 @@ void main(void)
         {
           g_scan_best_score = score;
           g_scan_best_freq = g_scan_freq;
+          g_scan_best_adc = g_adc_avg;
         }
 
-        if (g_scan_freq >= FREQ_MAX_HZ)
+        if (g_scan_freq >= g_scan_end_freq)
         {
-          g_scanning = 0;
-          tim1_stop_outputs();
-          if (g_scan_best_score > 0U)
+          if (g_scanning == 1U && g_scan_best_score > 0U)
           {
-            g_cfg.freq_hz = g_scan_best_freq;
-            uart_puts("SCAN OK FREQ=");
-            uart_put_u16(g_cfg.freq_hz);
-            uart_puts("Hz\r\n");
+            /* Fase 2: refina +-500 Hz em passos de 100 Hz ao redor do pico */
+            uint16_t f_start = (g_scan_best_freq > (uint16_t)(FREQ_MIN_HZ + SCAN_FINE_SPAN_HZ))
+                                 ? (uint16_t)(g_scan_best_freq - SCAN_FINE_SPAN_HZ)
+                                 : FREQ_MIN_HZ;
+            uint16_t f_end   = (g_scan_best_freq + SCAN_FINE_SPAN_HZ < FREQ_MAX_HZ)
+                                 ? (uint16_t)(g_scan_best_freq + SCAN_FINE_SPAN_HZ)
+                                 : FREQ_MAX_HZ;
+            g_scanning = 2U;
+            g_scan_freq = f_start;
+            g_scan_end_freq = f_end;
+            g_scan_step_hz = SCAN_FINE_STEP_HZ;
+            g_scan_best_score = 0U;
+            g_scan_best_adc = 0U;
+            tim1_apply(g_scan_freq, SCAN_POWER_PCT);
+            g_scan_next_ms = now + SCAN_DWELL_MS;
           }
           else
           {
-            uart_puts("SCAN SEM FEEDBACK (mantido ");
-            uart_put_u16(g_cfg.freq_hz);
-            uart_puts("Hz)\r\n");
+            g_scanning = 0U;
+            tim1_stop_outputs();
+            if (g_scan_best_score > 0U)
+            {
+              g_cfg.freq_hz = g_scan_best_freq;
+              uart_puts("SCAN OK FREQ=");
+              uart_put_u16(g_cfg.freq_hz);
+              uart_puts("Hz ADC=");
+              uart_put_u16(g_scan_best_adc);
+              uart_puts("\r\n");
+            }
+            else
+            {
+              uart_puts("SCAN SEM FEEDBACK (mantido ");
+              uart_put_u16(g_cfg.freq_hz);
+              uart_puts("Hz)\r\n");
+            }
           }
         }
         else
         {
-          g_scan_freq = (uint16_t)(g_scan_freq + SCAN_STEP_HZ);
-          if (g_scan_freq > FREQ_MAX_HZ) g_scan_freq = FREQ_MAX_HZ;
+          g_scan_freq = (uint16_t)(g_scan_freq + g_scan_step_hz);
+          if (g_scan_freq > g_scan_end_freq) g_scan_freq = g_scan_end_freq;
           tim1_apply(g_scan_freq, SCAN_POWER_PCT);
           g_scan_next_ms = now + SCAN_DWELL_MS;
         }

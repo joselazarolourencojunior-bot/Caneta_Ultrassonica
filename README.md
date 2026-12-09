@@ -31,7 +31,7 @@ Firmware em C bare-metal (SDCC, arquivo unico `src/main.c`) para driver de canet
 | `ON` / `OFF` | Liga (com soft-start) ou desliga o ultrassom imediatamente |
 | `PWR <0-100>` | Ajusta potencia do ultrassom (%) |
 | `FREQ <20000-45000>` | Define frequencia manual em Hz (padrao `28000`) |
-| `SCAN` | Varredura automatica de ressonancia (20–45 kHz a 25% de potencia) |
+| `SCAN` | Varredura de ressonancia em 2 estagios (grossa 500 Hz + fina 100 Hz a 25% de potencia; tambem roda automaticamente ao ligar) |
 | `AUTO <0\|1>` | Liga/desliga rastreamento automatico (ativo por padrao: sincronismo `PD2` + pico de corrente `PD3`) |
 | `BOMB <0-100>` | Ajusta vazao da bomba (%) — limitado a 50% com `sel12v` |
 | `BMUS <0\|1>` | `1` = bomba acompanha ON/OFF do ultrassom; `0` = bomba independente |
