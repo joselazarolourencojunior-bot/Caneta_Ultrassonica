@@ -12,7 +12,7 @@
   *            - Controle de frequencia (20 kHz a 45 kHz), varredura de
   *              ressonancia (SCAN) e rastreamento em malha fechada (AUTO) via
   *              FeedBackFreq1 (PD2 / EXTI).
-  *            - PWM da bomba d'agua (PD4, 400 Hz via TIM4) com limitacao
+  *            - PWM da bomba d'agua (PC3, 400 Hz via TIM4) com limitacao
   *              automatica de tensao pelo jumper J1 (sel12v = teto 50%,
   *              sel24v = teto 100%, sem jumper = bomba bloqueada por seguranca).
   *            - Protecao contra sobrecorrente/curto pronta para Prot_curto1
@@ -25,12 +25,12 @@
   *          Arquivo unico, acesso direto a registradores (sem StdPeriph).
   *
   * Pinagem STM8S003F3P6TR (TSSOP20) conforme esquema:
-  *   PD4  (1)  pwm_Bomba      Saida push-pull (PWM 400 Hz via TIM4)
   *   PD5  (2)  SerialTX       UART1_TX (115200 8N1)
   *   PD6  (3)  SerialRX       UART1_RX (115200 8N1)
   *   NRST (4)  STM_EN         Reset externo (SW1 / JP1)
   *   PB5  (11) sel12v         Entrada open-drain (pull-up ext 10k, ativo LOW)
   *   PB4  (12) sel24v         Entrada open-drain (pull-up ext 10k, ativo LOW)
+  *   PC3  (13) pwm_Bomba      Saida push-pull (PWM 400 Hz via TIM4)
   *   PC6  (16) Output_B1      TIM1_CH1 (AFR0=1) -> IR2110 LIN (low-side)
   *   PC7  (17) Output_A1      TIM1_CH2 (AFR0=1) -> IR2110 HIN (high-side)
   *   PD1  (18) SWIO           SWIM (programacao/debug)
@@ -259,15 +259,15 @@ void uart1_rx_isr(void) __interrupt(18)
   }
 }
 
-/* TIM4 @ 20 kHz (50 us): gera PWM 400 Hz em PD4 (pwm_Bomba) + base de 1 ms */
+/* TIM4 @ 20 kHz (50 us): gera PWM 400 Hz em PC3 (pwm_Bomba) + base de 1 ms */
 void tim4_isr(void) __interrupt(23)
 {
   TIM4_SR = 0;
 
   if (g_pwm_step < g_pump_duty_steps)
-    GPIOD->ODR |= (uint8_t)(1U << 4);
+    GPIOC->ODR |= (uint8_t)(1U << 3);
   else
-    GPIOD->ODR &= (uint8_t)~(1U << 4);
+    GPIOC->ODR &= (uint8_t)~(1U << 3);
 
   g_pwm_step++;
   if (g_pwm_step >= PUMP_PWM_STEPS)
@@ -561,11 +561,11 @@ static void tim1_init(void)
 /* ======================= TIM4: Bomba + Base 1 ms ========================== */
 static void tim4_init(void)
 {
-  /* PD4 (pwm_Bomba): saida push-pull, nivel inicial LOW */
-  GPIOD->ODR &= (uint8_t)~(1U << 4);
-  GPIOD->DDR |= (uint8_t)(1U << 4);
-  GPIOD->CR1 |= (uint8_t)(1U << 4);
-  GPIOD->CR2 |= (uint8_t)(1U << 4);
+  /* PC3 (pwm_Bomba): saida push-pull, nivel inicial LOW */
+  GPIOC->ODR &= (uint8_t)~(1U << 3);
+  GPIOC->DDR |= (uint8_t)(1U << 3);
+  GPIOC->CR1 |= (uint8_t)(1U << 3);
+  GPIOC->CR2 |= (uint8_t)(1U << 3);
 
   /* 16 MHz / 8 = 2 MHz; ARR = 99 => periodo 50 us (20 kHz) */
   TIM4_CR1  = 0x00;
@@ -947,11 +947,9 @@ void main(void)
   /* 1. Clock interno HSI 16 MHz sem divisor */
   CLK_CKDIVR = 0x00;
 
-  /* 2. Forca todas as saidas de potencia em LOW imediatamente */
-  GPIOC->ODR &= (uint8_t)~((1U << 6) | (1U << 7));
-  GPIOC->DDR |= (uint8_t)((1U << 6) | (1U << 7));
-  GPIOD->ODR &= (uint8_t)~(1U << 4);
-  GPIOD->DDR |= (uint8_t)(1U << 4);
+  /* 2. Forca todas as saidas de potencia em LOW imediatamente (PC3, PC6, PC7) */
+  GPIOC->ODR &= (uint8_t)~((1U << 3) | (1U << 6) | (1U << 7));
+  GPIOC->DDR |= (uint8_t)((1U << 3) | (1U << 6) | (1U << 7));
 
   /* 3. Garante AFR0=1 para PC6=TIM1_CH1 e PC7=TIM1_CH2 */
   ensure_afr0_enabled();
